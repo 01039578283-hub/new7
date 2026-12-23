@@ -1,0 +1,91 @@
+name: Check full build without deployment
+on:
+  push:
+    branches: [codex/verify-branch-facts-1223]
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '24'
+      - name: Run the site's release pipeline
+        env:
+          NODE_OPTIONS: --max-old-space-size=6000
+        run: |
+          node favicon-build.mjs
+          python3 .github/cloudflare-pages/prepare-release.py xn--zb0b93vh4ggmeqzwda.com wawa-new7
+      - name: Check every sitemap HTML page, link target and structured data
+        shell: python
+        run: |
+          """Read-only integrity checks for a complete Cloudflare Pages build."""
+          from pathlib import Path
+          from html import unescape
+          from urllib.parse import unquote, urlsplit, urljoin
+          import json, re, sys
+          from xml.etree import ElementTree as ET
+
+          root = Path(".public-release")
+          urls = [node.text for node in ET.parse(root/"sitemap.xml").findall("{*}url/{*}loc")]
+          routes = {unquote(urlsplit(u).path):u for u in urls}
+          assert len(routes) == len(urls)
+          host = urlsplit(urls[0]).netloc
+          import hashlib
+          assert host == 'xn--zb0b93vh4ggmeqzwda.com'
+          assert len(urls) == 9151
+          assert hashlib.sha256('\n'.join(sorted(urls)).encode()).hexdigest() == '0acfe7ca3af42959b8909c28bb2996d0c793cdf3f7c447a9b326615f31c93034'
+          data={'items': ['/지점안내/대구/이곡점/이곡동중등학원/수학/', '/지점안내/대구/이곡점/용산동중등학원/수학/', '/지점안내/대구/이곡점/신당동중등학원/수학/', '/지점안내/대구/이곡점/성서중등학원/수학/', '/지점안내/대구/이곡점/', '/지점안내/전북/서신점/서신동중등학원/수학/', '/지점안내/전북/서신점/중화산동중등학원/수학/', '/지점안내/전북/서신점/효자동중등학원/수학/', '/지점안내/전북/서신점/', '/지점안내/대전/관평점/관평동중등학원/수학/', '/지점안내/대전/관평점/송강동중등학원/수학/', '/지점안내/대전/관평점/', '/지점안내/경기/목감점/목감중등학원/수학/', '/지점안내/경기/목감점/조남동중등학원/수학/', '/지점안내/경기/목감점/', '/지점안내/충남/신방점/신방동중등학원/수학/', '/지점안내/충남/신방점/용곡동중등학원/수학/', '/지점안내/충남/신방점/', '/지점안내/경북/정평점/정평동중등학원/수학/', '/지점안내/경북/정평점/옥산동중등학원/수학/', '/지점안내/경북/정평점/', '/지점안내/경기/화정점/화정동중등학원/수학/', '/지점안내/경기/화정점/토당동중등학원/수학/', '/지점안내/경기/화정점/', '/지점안내/경기/센트럴점/망월동중등학원/수학/', '/지점안내/경기/센트럴점/', '/지점안내/경기/향남점/향남읍중등학원/수학/', '/지점안내/경기/향남점/']}
+          assert set(data['items']) <= routes.keys()
+          for p in data["items"]:
+              doc=(root/p.lstrip('/')/'index.html').read_text(encoding="utf8")
+              assert 'id="local-study-note"' in doc and 'local-study-design' in doc, p
+          verified, changes = 0, 0
+          issues, reached, images, alinks, metadata = set(), {}, 0, 0, 0
+          files = {"/"+p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
+          for path, url in routes.items():
+              doc = (root/path.lstrip("/")/"index.html").read_text(encoding="utf8")
+              verified += int('data-center-facts=' in doc)
+              head = doc.split('</head>')[0]
+              c = re.findall(r'<link\b(?=[^>]*rel=["\']canonical["\'])[^>]*?href=["\']([^"\']+)["\']',head,re.I)
+              if len(c)!=1 or unquote(unescape(c[0]))!=unquote(url): issues.add(("canonical",path))
+              if len(re.findall(r"<title\b",head,re.I))!=1 or len(re.findall(r'<h1\b',doc,re.I))!=1: issues.add(("heading",path))
+              if len(re.findall(r'<meta\b[^>]*name=["\']description["\']',head,re.I))!=1: issues.add(("description",path))
+              if re.search('<meta[^>]*noindex',head,re.I): issues.add(("robots",path))
+              for s in re.findall(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>',doc,re.S):
+                  json.loads(s)
+                  metadata+=1
+              if doc.count('id="local-study-heading"')!=int(path in data["items"]): issues.add(("coverage",path))
+              reached[path]=set()
+              for tag, ref in re.findall(r'<(a|img|script|source)\s[^>]*?\b(?:src|href)=["\']([^"\']+)["\']',doc,re.I):
+                  if ref.startswith(("#","data:","tel:","sms:","mailto:","javascript:")):continue
+                  ref=unescape(ref)
+                  if ref.startswith("/") and not ref.startswith("//"):target=unquote(ref.split('#')[0].split('?')[0])
+                  else:
+                      u=urlsplit(urljoin(url,ref))
+                      if u.hostname!=host:continue
+                      target=unquote(u.path)
+                  if tag=="a":
+                      alinks+=1
+                      if target in routes:
+                          reached[path].add(target)
+                          continue
+                  if tag=="img":images+=1
+                  if target not in files and target.rstrip("/")+"/index.html" not in files:issues.add((tag,target))
+          visited=set()
+          stack=['/']
+          while stack:
+              p=stack.pop()
+              if p not in visited:
+                  visited.add(p)
+                  stack.extend(reached[p]-visited)
+          print(json.dumps(dict(routes=len(routes), files=len(files),reachable=len(visited), images=images, links=alinks,
+                                facts=verified,schema=metadata,enhanced=len(data["items"]), issues=len(issues),examples=sorted(issues)[:12]),ensure_ascii=False))
+          assert verified > 0
+          assert not issues
+          assert set(data['items']) <= visited and set(routes) == visited
