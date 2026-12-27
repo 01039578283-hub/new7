@@ -12,6 +12,7 @@ FIRST=re.compile(r'</h1>(?:\s*<p\b[^>]*>(?:(?!</p>).){0,2400}</p>)?',re.S)
 ADV=re.compile(r'(<aside [^>]*data-study-advice=.*?</aside>)',re.S)
 YEAR=re.compile('^([초중고][1-6등])')
 FORMER=(
+ '모르는 단어에 동그라미를 치고, 뜻을 알면서도 해석이 어려운 문장에는 주어와 동사를 표시하세요.',
  '학교 시험과 모의고사에서 처음 식을 잘못 세운 문제를 하나씩 고르세요. 조건과 식을 선으로 이어 보면 놓친 정보가 보입니다.',
  '서술형 답안의 각 식 옆에 사용한 조건을 써 보세요. 근거를 쓰기 어려운 줄이 질문할 부분입니다.',
  '국어는 지문 근거, 영어는 문장 구조, 수학은 첫 식을 기준으로 최근 답안을 세 칸에 정리해 보세요.')
@@ -76,6 +77,13 @@ SPECIFIC={
  ('독해','글에서 정답을 지지하는 문장을 찾고 그 문장과 선택지에 다르게 쓰인 표현을 연결하세요.'),
  ('어휘','같은 단어가 들어간 문장을 두 개 고르고 뜻이 문맥에 따라 어떻게 달라지는지 말해 보세요.'),
  ('소리','문장을 듣고 따라 한 뒤 소리 없이 읽다가 멈추는 낱말을 표시하세요.')]}
+
+# Use a study task specific to this site when the page has no more precise heading.
+PRACTICE = {
+    '초등': ('문제마다 읽기와 계산 중 어디에 시간이 더 들었는지 동그라미로 표시해 보세요.', '소리 내어 읽는 숙제와 문장을 따라 쓰는 숙제를 나눠 끝낸 시각을 적어 보세요.'),
+    '중등': ('한 쪽을 풀고 채점한 뒤 틀린 문제를 고치는 시간까지 과제 기록에 남기세요.', '본문 읽기와 단어 쓰기가 모두 있는 날은 순서를 바꿔 보고 어느 쪽을 더 자주 미루는지 확인하세요.'),
+    '고등': ('내신 과제에서 한 문제에 오래 머물러 뒤로 미룬 문항 수와 다시 풀 시간을 기록하세요.', '한 지문을 읽고 답을 고르는 시간과 오답 근거를 정리하는 시간을 나눠 기록해 보세요.'),
+}
 def detail(raw,intent):
     grade,subject=split(intent)
     if subject not in SPECIFIC:return focus(intent)
@@ -83,6 +91,7 @@ def detail(raw,intent):
     for topic in titles:
         for word,exercise in SPECIFIC[subject]:
             if word in topic and not (grade.startswith('초') and word in ('부호','인수분해','수열','방정식','그래프','독해','서술형')):return exercise
+    if grade in PRACTICE:return PRACTICE[grade][int(subject=='영어')]
     return focus(intent)
 
 
@@ -101,11 +110,11 @@ class Choices:
             self.by_area[key].append((p,role(self.site,p),intent,grade,subject))
     def theme(self,k):
         return CONTEXT[k] if k>=3 else THEMES[self.site][k]
-    def links(self,p,key,kind,intent,name,hub):
+    def links(self,p,key,kind,intent,name,hub,existing):
         grade,subject=split(intent)
         best=[]
         for dst,r,topic,g,s in self.by_area[key]:
-            if dst==p:continue
+            if dst==p or dst in existing:continue
             if grade and g and grade[0]!=g[0]:continue
             if len(grade)==2 and len(g)==2 and grade[1].isdigit() and g[1].isdigit() and grade!=g:continue
             branch=dst.startswith('/지점안내/')
@@ -133,7 +142,7 @@ class Choices:
                 selected.append((dst,label,s,g))
             if len(selected)>=2:break
         links=[(a,b)for a,b,_,_ in selected]
-        if hub:
+        if hub and hub not in existing:
             links.append((hub,name+(' 선생님 안내' if self.meta['teacher']else ' 지점 안내')))
         if not hub and self.site==9:
             for dst,_,_,_,_ in self.by_area[key]:
@@ -177,7 +186,8 @@ class Choices:
             return new
         revised=change(r'(<h2 id="advice-heading"[^>]*>).*?(</h2>)',title,aside)
         revised=change(r'(<p itemprop="text"[^>]*>).*?(</p>)',text,revised)
-        choices=self.links(p,key,kind,intent,name,hub)
+        existing={unquote(unescape(v))for v in re.findall(r'href="([^"<>]+)"',lead)}
+        choices=self.links(p,key,kind,intent,name,hub,existing)
         scope=''
         if grade and grade_scope and grade_scope[1] not in lead and re.fullmatch(r'[국어영수학1-6~· /초중고,]+',grade_scope[1]):
             scope='학년표 기준 · '+grade_scope[1]
